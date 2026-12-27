@@ -1,0 +1,267 @@
+diff --git a/src/commands/math.ts b/src/commands/math.ts
+index 95f5dce..cffe887 100644
+--- a/src/commands/math.ts
++++ b/src/commands/math.ts
+@@ -215,8 +215,9 @@ class MathCommand extends MathElement {
+   seek(clientX: number, cursor: Cursor) {
+     function getBounds(node: MQNode) {
+       const el = node.domFrag().oneElement();
+-      const l = getBoundingClientRect(el).left;
+-      var r: number = l + el.offsetWidth;
++      // Locus: offsetWidth is not in clientX's units under CSS zoom.
++      const { left: l, width } = getBoundingClientRect(el);
++      var r: number = l + width;
+       return {
+         [L]: l,
+         [R]: r
+@@ -396,8 +397,8 @@ class MQSymbol extends MathCommand {
+   seek(clientX: number, cursor: Cursor) {
+     // insert at whichever side the click was closer to
+     const el = this.domFrag().oneElement();
+-    const left = getBoundingClientRect(el).left;
+-    if (clientX - left < el.offsetWidth / 2) cursor.insLeftOf(this);
++    const { left, width } = getBoundingClientRect(el);
++    if (clientX - left < width / 2) cursor.insLeftOf(this);
+     else cursor.insRightOf(this);
+ 
+     return cursor;
+@@ -618,8 +619,8 @@ class MathBlock extends MathElement {
+     var node = this.getEnd(R);
+     if (!node) return cursor.insAtRightEnd(this);
+     const el = node.domFrag().oneElement();
+-    const left = getBoundingClientRect(el).left;
+-    if (left + el.offsetWidth < clientX) {
++    const { left, width } = getBoundingClientRect(el);
++    if (left + width < clientX) {
+       return cursor.insAtRightEnd(this);
+     }
+ 
+diff --git a/src/commands/math/basicSymbols.ts b/src/commands/math/basicSymbols.ts
+index c073abd..b9bd412 100644
+--- a/src/commands/math/basicSymbols.ts
++++ b/src/commands/math/basicSymbols.ts
+@@ -387,25 +387,41 @@ baseOptionProcessors.autoParenthesizedFunctions = function (cmds) {
+   return dict;
+ };
+ 
+-function letterSequenceEndingAtNode(node: NodeRef, maxLength: number) {
++/**
++ * Locus: the auto-command to run now that `node` has been typed, or ''.
++ *
++ * Looks at the letters ending at `node`, longest run first, and stops at the
++ * first run that is a known word or the start of one, so that a command name
++ * inside a longer word is left alone: `midpoint` is not "midpo" and an integral
++ * sign, nor `epsilon` "e", psi, "lon". The letters of an operator name count
++ * too, but only all of them: `varpi` is a command although `var` is already an
++ * operator name by then, while `tan` and `u` do not make `nu`.
++ */
++function autoCommandEndingAt(node: MQNode, opts: CursorOptions): string {
++  const { autoOperatorNames, autoCommands } = opts;
++  const longest = max(
++    autoOperatorNames._maxLength || 0,
++    autoCommands._maxLength || 0
++  );
++  const runs: string[] = [];
+   let str = '';
+-  let i = 0;
+-  // Inelegant approach to avoid counting operatorname letters as letters here:
+-  // node.ctrlSeq === node.letter holds true unless node is:
+-  //  - first or last letter in an operator name like \operatorname{arcsinh}, or
+-  //    (`\operatorname{` is prepended to first, and `}` is appended to last)
+-  //  - first or last letter in a builtin like `\sin `
+-  //    (`\` is prepended to first, and ` ` (space) is appended to last)
+-  while (
+-    node instanceof Letter &&
+-    node.ctrlSeq === node.letter &&
+-    i < maxLength
+-  ) {
+-    str = node.letter + str;
+-    node = node[L];
+-    i += 1;
++  let l: NodeRef = node;
++  while (l instanceof Letter && str.length < longest) {
++    str = l.letter + str;
++    if (!l.isPartOfOperator || l.ctrlSeq![0] === '\\') runs.unshift(str);
++    l = l[L];
++  }
++  for (const run of runs) {
++    if (autoCommands.hasOwnProperty(run)) return run;
++    if (autoOperatorNames.hasOwnProperty(run)) return '';
++    for (const words of [autoCommands, autoOperatorNames]) {
++      for (const word in words) {
++        if (word.length > run.length && word.slice(0, run.length) === run)
++          return '';
++      }
++    }
+   }
+-  return str;
++  return '';
+ }
+ 
+ class Letter extends Variable {
+@@ -432,34 +448,24 @@ class Letter extends Variable {
+     }
+ 
+     //handle autoCommands
+-    var autoCmds = cursor.options.autoCommands;
+-    var maxLength = autoCmds._maxLength || 0;
+-    if (maxLength > 0) {
+-      // want longest possible autocommand, so join together longest
+-      // sequence of letters
+-      let str = letterSequenceEndingAtNode(this, maxLength) ?? '';
+-      // check for an autocommand, going thru substrings longest to shortest
+-      while (str.length) {
+-        if (autoCmds.hasOwnProperty(str)) {
+-          let l: NodeRef = this;
+-          for (let i = 1; l && i < str.length; i += 1, l = l[L]);
+-
+-          new Fragment(l, this).remove();
+-          cursor[L] = (l as MQNode)[L];
+-
+-          var cmd = LatexCmds[str];
+-          var node;
+-          if (isMQNodeClass(cmd)) {
+-            node = new (cmd as typeof TempSingleCharNode)(str); // TODO - How do we know that this class expects a single str input?
+-          } else {
+-            node = cmd(str);
+-          }
++    const str = autoCommandEndingAt(this, cursor.options);
++    if (!str) return;
+ 
+-          return node.createLeftOf(cursor);
+-        }
+-        str = str.slice(1);
+-      }
++    let l: NodeRef = this;
++    for (let i = 1; l && i < str.length; i += 1, l = l[L]);
++
++    new Fragment(l, this).remove();
++    cursor[L] = (l as MQNode)[L];
++
++    var cmd = LatexCmds[str];
++    var node;
++    if (isMQNodeClass(cmd)) {
++      node = new (cmd as typeof TempSingleCharNode)(str); // TODO - How do we know that this class expects a single str input?
++    } else {
++      node = cmd(str);
+     }
++
++    return node.createLeftOf(cursor);
+   }
+ 
+   autoParenthesize(cursor: Cursor) {
+diff --git a/src/commands/math/commands.ts b/src/commands/math/commands.ts
+index 9a1b26f..a0e027c 100644
+--- a/src/commands/math/commands.ts
++++ b/src/commands/math/commands.ts
+@@ -855,6 +855,31 @@ LatexCmds['∏'] =
+ LatexCmds.coprod = LatexCmds.coproduct = () =>
+   new SummationNotation('\\coprod ', U_NARY_COPRODUCT, 'co product');
+ 
++/**
++ * Locus: Gauss's notation for a continued fraction, a large K with limits as
++ * those of a sum. It starts out as "n=1" with the 1 selected, ready to be
++ * replaced or left.
++ */
++LatexCmds.contfrac = class extends SummationNotation {
++  constructor() {
++    super('\\contfrac ', 'K', 'continued fraction');
++    this.domView = new DOMView(2, (blocks) =>
++      h('span', { class: 'mq-large-operator mq-non-leaf' }, [
++        h('span', { class: 'mq-to' }, [h.block('span', {}, blocks[1])]),
++        h('big', { class: 'mq-contfrac' }, [h.text('K')]),
++        h('span', { class: 'mq-from' }, [h.block('span', {}, blocks[0])])
++      ])
++    );
++  }
++  createLeftOf(cursor: Cursor) {
++    super.createLeftOf(cursor);
++    if (cursor.options.sumStartsWithNEquals) {
++      new Digit('1').createLeftOf(cursor);
++      cursor.controller.selectLeft();
++    }
++  }
++};
++
+ LatexCmds['∫'] =
+   LatexCmds['int'] =
+   LatexCmds.integral =
+diff --git a/src/services/scrollHoriz.ts b/src/services/scrollHoriz.ts
+index 7004dcf..c10c41c 100644
+--- a/src/services/scrollHoriz.ts
++++ b/src/services/scrollHoriz.ts
+@@ -4,13 +4,22 @@
+  **********************************************/
+ 
+ class Controller_scrollHoriz extends Controller_mouse {
++  /**
++   * Locus: how many client px a px of the root block is. Client rects are
++   * in the former, scrollLeft and scrollWidth in the latter, and under CSS
++   * zoom they differ.
++   */
++  private rootZoom() {
++    const root = this.root.domFrag().oneElement() as HTMLElement;
++    return getBoundingClientRect(root).width / root.offsetWidth || 1;
++  }
+   private cancelScrollHoriz: (() => void) | undefined;
+   setOverflowClasses() {
+     var root = this.root.domFrag().oneElement();
+     var shouldHaveOverflowRight = false;
+     var shouldHaveOverflowLeft = false;
+     if (!this.blurred) {
+-      var width = getBoundingClientRect(root).width;
++      var width = getBoundingClientRect(root).width / this.rootZoom();
+       var scrollWidth = root.scrollWidth;
+       var scroll = root.scrollLeft;
+       shouldHaveOverflowRight = scrollWidth > width + scroll;
+@@ -31,6 +40,8 @@ class Controller_scrollHoriz extends Controller_mouse {
+     var cursor = this.cursor,
+       seln = cursor.selection;
+     var rootRect = getBoundingClientRect(this.root.domFrag().oneElement());
++    const zoom = this.rootZoom();
++    const margin = 20 * zoom;
+     if (cursor.domFrag().isEmpty() && !seln) {
+       if (this.cancelScrollHoriz) {
+         this.cancelScrollHoriz();
+@@ -57,33 +68,34 @@ class Controller_scrollHoriz extends Controller_mouse {
+       return;
+     } else if (!seln) {
+       var x = getBoundingClientRect(cursor.domFrag().oneElement()).left;
+-      if (x > rootRect.right - 20) var scrollBy = x - (rootRect.right - 20);
+-      else if (x < rootRect.left + 20) var scrollBy = x - (rootRect.left + 20);
++      if (x > rootRect.right - margin) var scrollBy = x - (rootRect.right - margin);
++      else if (x < rootRect.left + margin) var scrollBy = x - (rootRect.left + margin);
+       else return;
+     } else {
+       var rect = getBoundingClientRect(seln.domFrag().oneElement());
+-      var overLeft = rect.left - (rootRect.left + 20);
+-      var overRight = rect.right - (rootRect.right - 20);
++      var overLeft = rect.left - (rootRect.left + margin);
++      var overRight = rect.right - (rootRect.right - margin);
+       if (seln.getEnd(L) === cursor[R]) {
+         if (overLeft < 0) var scrollBy = overLeft;
+         else if (overRight > 0) {
+-          if (rect.left - overRight < rootRect.left + 20)
++          if (rect.left - overRight < rootRect.left + margin)
+             var scrollBy = overLeft;
+           else var scrollBy = overRight;
+         } else return;
+       } else {
+         if (overRight > 0) var scrollBy = overRight;
+         else if (overLeft < 0) {
+-          if (rect.right - overLeft > rootRect.right - 20)
++          if (rect.right - overLeft > rootRect.right - margin)
+             var scrollBy = overRight;
+           else var scrollBy = overLeft;
+         } else return;
+       }
+     }
+ 
++    scrollBy /= zoom;
+     var root = this.root.domFrag().oneElement();
+     if (scrollBy < 0 && root.scrollLeft === 0) return;
+-    if (scrollBy > 0 && root.scrollWidth <= root.scrollLeft + rootRect.width)
++    if (scrollBy > 0 && root.scrollWidth <= root.scrollLeft + rootRect.width / zoom)
+       return;
+ 
+     if (this.cancelScrollHoriz) {
