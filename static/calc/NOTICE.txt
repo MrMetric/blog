@@ -1,5 +1,5 @@
 Locus, a graphing calculator.
-Built from check-in 39a202aaa1fd315c3114b5589aa260c08120654f of 2026-12-27 21:32:23 UTC.
+Built from check-in 91da21f83db776fec350e636bf6a90b3db53ade0 of 2026-12-28 04:21:11 UTC.
 
 This directory is written by tools/publish.mjs of Locus. A change made here is lost at the next run.
 
